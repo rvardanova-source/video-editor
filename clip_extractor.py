@@ -7,7 +7,7 @@ by engagement signals (keyword density, speech pace, sentiment words),
 then exports the top clips in vertical 9:16 format.
 
 Usage:
-    python clip_extractor.py <video_path> [options]
+    python clip_extractor.py <video_path_or_url> [options]
 """
 
 import argparse
@@ -22,6 +22,32 @@ from pathlib import Path
 from typing import Optional
 
 import numpy as np
+
+YOUTUBE_URL_RE = re.compile(r"(https?://)?(www\.)?(youtube\.com|youtu\.be)/")
+
+
+def download_youtube(url: str, output_dir: str) -> str:
+    """Download a YouTube video with yt-dlp, return the local file path."""
+    try:
+        import yt_dlp  # noqa: F401
+    except ImportError:
+        sys.exit("yt-dlp not installed. Run: pip install yt-dlp")
+
+    out_template = os.path.join(output_dir, "%(title)s.%(ext)s")
+    cmd = [
+        "yt-dlp",
+        "--format", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        "--merge-output-format", "mp4",
+        "--output", out_template,
+        "--print", "after_move:filepath",
+        "--no-playlist",
+        url,
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        sys.exit(f"yt-dlp download failed:\n{result.stderr}")
+    filepath = result.stdout.strip().splitlines()[-1]
+    return filepath
 
 
 # Words that signal high-engagement moments
@@ -265,15 +291,21 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    video_path = Path(args.video).resolve()
-    if not video_path.exists():
-        sys.exit(f"Error: video file not found: {video_path}")
+    output_dir = Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    if YOUTUBE_URL_RE.match(args.video):
+        print(f"[0/4] Downloading YouTube video...")
+        video_file = download_youtube(args.video, str(output_dir))
+        video_path = Path(video_file).resolve()
+        print(f"      Downloaded: {video_path.name}")
+    else:
+        video_path = Path(args.video).resolve()
+        if not video_path.exists():
+            sys.exit(f"Error: video file not found: {video_path}")
 
     max_duration = REELS_DURATION_MAX if args.format == "reels" else SHORTS_DURATION_MAX
     target_duration = min(args.duration, max_duration)
-
-    output_dir = Path(args.output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory() as tmpdir:
         audio_path = os.path.join(tmpdir, "audio.wav")
