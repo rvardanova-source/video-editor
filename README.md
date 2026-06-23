@@ -1,18 +1,8 @@
 # video-editor — Shorts & Reels Clip Extractor
 
-Automatically finds and exports the most engaging moments from a long video,
-ready for YouTube Shorts and Instagram Reels.
-
-## How it works
-
-1. **Audio extraction** — strips audio from your video with FFmpeg
-2. **Transcription** — runs OpenAI Whisper to get word-level timestamps
-3. **Scoring** — slides a window over the transcript and scores each span by:
-   - Speech pace (words/second sweet spot ~2.5)
-   - Engagement keyword density (surprise, key facts, questions, etc.)
-   - Sentence completeness
-   - Low filler-word penalty
-4. **Export** — cuts the top N non-overlapping clips and crops to vertical 9:16
+Two scripts that work together to find the best moments in a long video and
+export them as vertical 9:16 clips ready for YouTube Shorts, Instagram Reels,
+and TikTok.
 
 ## Requirements
 
@@ -23,46 +13,120 @@ ready for YouTube Shorts and Instagram Reels.
 pip install -r requirements.txt
 ```
 
-## Usage
+---
+
+## Script 1 — `analyze_video.py`
+
+Finds the most dynamic, energetic, and interesting scenes using three signals:
+
+| Signal | Weight | How |
+|--------|--------|-----|
+| Audio energy | 40 % | ffmpeg `astats` — loudness peaks (applause, emphasis, laughter) |
+| Scene change frequency | 25 % | ffmpeg `select=scene` — rapid cuts = high action |
+| Speech content | 35 % | Whisper word-level timestamps — engagement keywords, pace, low filler |
+
+Outputs a JSON file with start/end timestamps and scores for each clip.
+
+### Usage
 
 ```bash
-python clip_extractor.py <video_path> [options]
+python analyze_video.py <video> [options]
 ```
-
-### Examples
 
 ```bash
-# Extract 5 clips of ~45s each (default)
-python clip_extractor.py my_talk.mp4
+# Defaults: 5 clips × 45 s, Whisper 'base' model
+python analyze_video.py podcast.mp4
 
-# Extract 8 clips of ~30s using the more accurate 'small' Whisper model
-python clip_extractor.py my_talk.mp4 --clips 8 --duration 30 --model small
+# 8 clips of ~30 s, more accurate Whisper model
+python analyze_video.py talk.mp4 --clips 8 --duration 30 --model small
 
-# Save to a custom folder, keep original aspect ratio, save the transcript
-python clip_extractor.py podcast.mp4 --output-dir podcast_clips --no-vertical --save-transcript
-
-# Only export Instagram Reels format (up to 90s clips)
-python clip_extractor.py webinar.mp4 --format reels --duration 90 --clips 3
+# Skip speech analysis (fast, audio+scene only)
+python analyze_video.py game.mp4 --no-whisper --clips 10 --duration 20
 ```
 
-### All options
+### Options
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--model` | `base` | Whisper model: `tiny` `base` `small` `medium` `large` |
-| `--clips` | `5` | Number of clips to extract |
-| `--duration` | `45` | Target clip length in seconds (15–90) |
-| `--format` | `both` | `shorts` / `reels` / `both` |
-| `--output-dir` | `clips/` | Folder for output files |
-| `--no-vertical` | off | Keep original aspect ratio (skip 9:16 crop) |
-| `--save-transcript` | off | Save Whisper transcript JSON to output folder |
+| `--clips` | 5 | Number of clips to find |
+| `--duration` | 45 | Target clip length in seconds |
+| `--step` | 5 | Sliding window step in seconds |
+| `--model` | base | Whisper model: tiny / base / small / medium / large |
+| `--no-whisper` | off | Use audio + scene signals only |
+| `--output` | auto | Custom JSON output path |
 
-## Output
+**Output:** `<video_stem>_clips.json`
 
-Clips are named `<source>_clip01_shorts.mp4`, `<source>_clip01_reels.mp4`, etc.
+---
 
-Both Shorts and Reels output are identical 9:16 1080×1920 H.264/AAC files —
-the naming just reminds you which platform each file is for.
+## Script 2 — `create_shorts.py`
+
+Takes a video and clip timestamps (from JSON, manual input, or auto-analysis)
+and exports vertical 9:16 clips with:
+
+- **9:16 centre crop** — 1080 × 1920 px, subject stays centred
+- **Fade in / fade out** — 0.4 s smooth transitions
+- **Burned-in subtitles** — Whisper-generated, styled for mobile (large, bold, lower-third)
+- **Loudness normalisation** — EBU R128, consistent audio across all clips
+- **Web-optimised MP4** — `faststart` flag for instant streaming
+
+### Usage
+
+```bash
+python create_shorts.py <video> [--clips-json | --segments | --auto] [options]
+```
+
+```bash
+# Use JSON from analyze_video.py (recommended two-step workflow)
+python analyze_video.py talk.mp4
+python create_shorts.py talk.mp4 --clips-json talk_clips.json
+
+# Provide timestamps manually
+python create_shorts.py video.mp4 --segments "1:05-2:00,5:30-6:15,10:00-10:50"
+
+# Fully automatic in one command (analyze + export)
+python create_shorts.py video.mp4 --auto --clips 5 --duration 45
+
+# No subtitles, keep original aspect ratio
+python create_shorts.py video.mp4 --clips-json clips.json --no-subtitles --no-crop
+```
+
+### Options
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--clips-json` | — | JSON from `analyze_video.py` |
+| `--segments` | — | Manual ranges: `"0:30-1:15,3:00-3:45"` |
+| `--auto` | — | Auto-analyze + export in one step |
+| `--clips` | 5 | Clips to find when using `--auto` |
+| `--duration` | 45 | Target duration when using `--auto` |
+| `--model` | base | Whisper model for subtitles |
+| `--no-subtitles` | off | Skip subtitle generation |
+| `--no-whisper` | off | Disable Whisper entirely |
+| `--no-crop` | off | Keep original aspect ratio |
+| `--output-dir` | shorts/ | Output folder |
+| `--padding` | 0.3 | Extra seconds before/after each clip |
+
+**Output files:** `<stem>_short01.mp4`, `<stem>_short02.mp4`, …
+
+Platform compatibility: YouTube Shorts (≤60 s), Instagram Reels (≤90 s), TikTok (≤3 min) — all accept 9:16 1080×1920 MP4.
+
+---
+
+## Recommended workflow
+
+```bash
+# Step 1 — find the best moments (produces talk_clips.json)
+python analyze_video.py my_talk.mp4 --clips 6 --duration 50 --model small
+
+# Step 2 — review the JSON, optionally tweak timestamps, then export
+python create_shorts.py my_talk.mp4 --clips-json my_talk_clips.json
+
+# Or do it all in one command
+python create_shorts.py my_talk.mp4 --auto --clips 6 --duration 50 --model small
+```
+
+---
 
 ## Whisper model guide
 
@@ -73,5 +137,3 @@ the naming just reminds you which platform each file is for.
 | `small` | moderate | better | ~2 GB |
 | `medium` | slow | great | ~5 GB |
 | `large` | slowest | best | ~10 GB |
-
-For most content `base` or `small` is the right trade-off.
